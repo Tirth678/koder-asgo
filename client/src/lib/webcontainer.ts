@@ -12,6 +12,7 @@ let onServerReady: ((url: string) => void) | null = null;
 let onProjectLog: ((chunk: string) => void) | null = null;
 let serverReadyListenerAdded = false;
 let projectQueue: Promise<void> = Promise.resolve();
+let lastInstalledPackageJson: string | null = null;
 
 export function getWebContainer() {
   if (!globalThis.crossOriginIsolated) {
@@ -51,7 +52,7 @@ function normalizeRelativePath(filePath: string) {
   return segments.join('/');
 }
 
-function createFileTree(files: BuildFile[], template: ProjectTemplate): FileSystemTree {
+function createFileTree(files: BuildFile[], template: ProjectTemplate): { tree: FileSystemTree; packageJson: string } {
   if (files.length === 0) {
     throw new Error('The project did not generate any files.');
   }
@@ -182,7 +183,7 @@ function createFileTree(files: BuildFile[], template: ProjectTemplate): FileSyst
     directory[name] = { file: { contents: content } };
   }
 
-  return tree;
+  return { tree, packageJson: contents.get('package.json') ?? '' };
 }
 
 export async function startProject(
@@ -216,8 +217,23 @@ export async function updateProjectFiles(
     }
 
     const webcontainer = await getWebContainer();
+    const packageJsonUpdate = updates.find((u) => u.path === 'package.json');
+
     for (const file of updates) {
       await webcontainer.fs.writeFile(file.path, file.content);
+    }
+
+    // Only run npm install if package.json changed
+    if (packageJsonUpdate) {
+      if (packageJsonUpdate.content !== lastInstalledPackageJson) {
+        const install = await webcontainer.spawn('npm', ['install']);
+        await install.output.pipeTo(new WritableStream<string>()).catch(() => {});
+        const installExitCode = await install.exit;
+        if (installExitCode !== 0) {
+          throw new Error(`npm install failed with exit code ${installExitCode}.`);
+        }
+        lastInstalledPackageJson = packageJsonUpdate.content;
+      }
     }
   });
   projectQueue = operation.catch(() => undefined);
@@ -231,7 +247,7 @@ async function runProject(
   onReady: (url: string) => void,
 ) {
   const webcontainer = await getWebContainer();
-  const tree = createFileTree(files, template);
+  const { tree, packageJson } = createFileTree(files, template);
 
   if (!serverReadyListenerAdded) {
     webcontainer.on('server-ready', (_port, url) => onServerReady?.(url));
@@ -254,14 +270,21 @@ async function runProject(
   await webcontainer.mount(tree);
   mountedEntries = Object.keys(tree);
 
-  const install = await webcontainer.spawn('npm', ['install']);
-  const installOutput = install.output.pipeTo(
-    new WritableStream<string>({ write: onLog }),
-  );
-  const installExitCode = await install.exit;
-  await installOutput;
-  if (installExitCode !== 0) {
-    throw new Error(`npm install failed with exit code ${installExitCode}.`);
+  const needsInstall = !lastInstalledPackageJson || packageJson !== lastInstalledPackageJson;
+
+  if (needsInstall) {
+    const install = await webcontainer.spawn('npm', ['install']);
+    const installOutput = install.output.pipeTo(
+      new WritableStream<string>({ write: onLog }),
+    );
+    const installExitCode = await install.exit;
+    await installOutput;
+    if (installExitCode !== 0) {
+      throw new Error(`npm install failed with exit code ${installExitCode}.`);
+    }
+    lastInstalledPackageJson = packageJson;
+  } else {
+    onLog('Skipping npm install (dependencies unchanged)\n');
   }
 
   const script = template === 'react' ? 'dev' : 'start';
