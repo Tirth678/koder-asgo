@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ChevronRight } from 'lucide-react';
+import { AlertTriangle, ChevronRight, RefreshCw } from 'lucide-react';
 import { Orb } from './ui/thinking-orbs';
 import type { BuildFile, BuildStatus, ProjectTemplate } from '../lib/types';
 import { useWebContainer } from '../hooks/webContainer';
@@ -47,12 +47,33 @@ export function Preview({
   const [elapsed, setElapsed] = useState(0);
   const [runtimeError, setRuntimeError] = useState('');
   const [frameKey, setFrameKey] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [iframeLoaded, setIframeLoaded] = useState(false);
   const started = useRef(false);
 
   useEffect(() => {
     setElapsed(0);
     if (status !== 'done') setRuntimeError('');
   }, [status]);
+
+  useEffect(() => {
+    setIframeLoaded(false);
+    setIsRefreshing(false);
+  }, [url, frameKey]);
+
+  // Timeout to detect if iframe is stuck loading
+  useEffect(() => {
+    if (!url || iframeLoaded || runtimeError) return;
+
+    const timeout = setTimeout(() => {
+      if (!iframeLoaded && !runtimeError) {
+        setRuntimeError('Preview is taking too long to load. Try restarting the preview.');
+        setIsRefreshing(false);
+      }
+    }, 30000); // 30 second timeout
+
+    return () => clearTimeout(timeout);
+  }, [url, iframeLoaded, runtimeError]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -99,6 +120,30 @@ export function Preview({
     });
   }, [files, status, template, webcontainer]);
 
+  const handleRefresh = async () => {
+    setIsRefreshing(true);
+    setRuntimeError('');
+    setError('');
+    setLog('');
+    setUrl('');
+    setIframeLoaded(false);
+    started.current = false;
+    setFrameKey((key) => key + 1);
+
+    // Small delay to allow state to update
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  };
+
+  const handleIframeLoad = () => {
+    setIframeLoaded(true);
+    setIsRefreshing(false);
+  };
+
+  const handleIframeError = () => {
+    setRuntimeError('Preview failed to load. Click Restart to try again.');
+    setIsRefreshing(false);
+  };
+
   if (status === 'idle') {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center bg-background px-4 text-center sm:px-6">
@@ -108,6 +153,7 @@ export function Preview({
   }
 
   const alertMessage = bootError || error || generationError;
+  const hasAlert = !!alertMessage;
   const phaseLabel =
     status === 'running'
       ? generating
@@ -223,13 +269,36 @@ export function Preview({
       ) : null}
       {url && template !== 'terminal' && (
         <div className="relative flex min-h-0 flex-1 flex-col">
+          <div className="flex items-center justify-between border-b border-foreground/10 bg-surface/50 px-3 py-2 sm:px-4">
+            <span className="text-xs font-medium text-foreground/70">Preview</span>
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={isRefreshing}
+              className="btn btn-ghost flex items-center gap-1.5 text-xs"
+              title="Restart preview"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+              {isRefreshing ? 'Restarting...' : 'Restart'}
+            </button>
+          </div>
           <iframe
             key={frameKey}
             title="Generated project preview"
             src={url}
             allow="cross-origin-isolated"
+            onLoad={handleIframeLoad}
+            onError={handleIframeError}
             className="min-h-0 flex-1 animate-fade-in border-0 bg-white"
           />
+          {!iframeLoaded && !runtimeError && (
+            <div className="absolute inset-0 flex items-center justify-center bg-background">
+              <div className="flex flex-col items-center gap-3">
+                <RefreshCw className="h-6 w-6 animate-spin text-primary/60" />
+                <p className="text-xs text-foreground/50">Loading preview...</p>
+              </div>
+            </div>
+          )}
           {runtimeError && (
             <div
               role="alert"
@@ -252,13 +321,11 @@ export function Preview({
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setRuntimeError('');
-                    setFrameKey((key) => key + 1);
-                  }}
+                  onClick={handleRefresh}
+                  disabled={isRefreshing}
                   className="btn btn-primary text-xs"
                 >
-                  Reload preview
+                  {isRefreshing ? 'Restarting...' : 'Restart preview'}
                 </button>
                 <button
                   type="button"
